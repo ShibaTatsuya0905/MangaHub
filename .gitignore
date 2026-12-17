@@ -1,0 +1,7 @@
+*.db
+*.db-shm
+*.db-wal
+.env
+bin/
+*.exe
+Group*_MangaHub.zip
