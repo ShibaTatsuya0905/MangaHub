@@ -1,0 +1,26 @@
+[
+  {
+    "id": "manga-1",
+    "title": "One Piece",
+    "author": "Eiichiro Oda",
+    "status": "ongoing",
+    "total_chapters": 1130,
+    "genres": ["Action", "Adventure", "Fantasy"]
+  },
+  {
+    "id": "manga-2",
+    "title": "Berserk",
+    "author": "Kentaro Miura",
+    "status": "ongoing",
+    "total_chapters": 376,
+    "genres": ["Action", "Dark Fantasy", "Drama"]
+  },
+  {
+    "id": "manga-3",
+    "title": "Vagabond",
+    "author": "Takehiko Inoue",
+    "status": "hiatus",
+    "total_chapters": 327,
+    "genres": ["Action", "Adventure", "Historical"]
+  }
+]
