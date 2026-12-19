@@ -1,97 +1,82 @@
 package catalog
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
-	"net/http"
-	"strconv"
 	"strings"
+
+	"mangahub/internal/models"
+	"mangahub/proto/catalogpb"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type Server struct {
+	catalogpb.UnimplementedCatalogServiceServer
 	store *Store
 }
 
 func NewServer(store *Store) *Server {
-	if store == nil {
-		store = NewStore()
-	}
 	return &Server{store: store}
 }
 
-func (s *Server) Handler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/health", s.handleHealth)
-	mux.HandleFunc("/catalog/manga", s.handleListManga)
-	mux.HandleFunc("/catalog/manga/", s.handleGetManga)
-	return mux
-}
-
-func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "service": "catalog"})
-}
-
-func (s *Server) handleListManga(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
-	}
-
-	q := r.URL.Query()
-	limit, err := parseOptionalInt(q.Get("limit"), 20)
+func (s *Server) SearchManga(ctx context.Context, req *catalogpb.SearchMangaRequest) (*catalogpb.SearchMangaResponse, error) {
+	items, err := s.store.SearchManga(ctx, req.GetQuery(), req.GetGenre(), req.GetStatus())
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid limit"})
-		return
+		return nil, status.Errorf(codes.Internal, "search manga: %v", err)
 	}
-	offset, err := parseOptionalInt(q.Get("offset"), 0)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid offset"})
-		return
+	out := make([]*catalogpb.Manga, 0, len(items))
+	for _, m := range items {
+		out = append(out, toProtoManga(m))
 	}
-
-	items, total := s.store.List(q.Get("q"), q.Get("genre"), q.Get("status"), limit, offset)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"items":  items,
-		"total":  total,
-		"limit":  limit,
-		"offset": offset,
-	})
+	return &catalogpb.SearchMangaResponse{Items: out}, nil
 }
 
-func (s *Server) handleGetManga(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
+func (s *Server) GetManga(ctx context.Context, req *catalogpb.GetMangaRequest) (*catalogpb.GetMangaResponse, error) {
+	if strings.TrimSpace(req.GetId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "manga id is required")
 	}
-
-	id := strings.TrimPrefix(r.URL.Path, "/catalog/manga/")
-	id = strings.TrimSpace(id)
-	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing manga id"})
-		return
-	}
-
-	m, err := s.store.Get(id)
+	m, err := s.store.GetManga(ctx, req.GetId())
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
-			return
+			return nil, status.Error(codes.NotFound, "manga not found")
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
-		return
+		if errors.Is(err, ErrInvalidInput) {
+			return nil, status.Error(codes.InvalidArgument, "invalid manga id")
+		}
+		return nil, status.Errorf(codes.Internal, "get manga: %v", err)
 	}
-	writeJSON(w, http.StatusOK, m)
+	return &catalogpb.GetMangaResponse{Manga: toProtoManga(m)}, nil
 }
 
-func parseOptionalInt(raw string, fallback int) (int, error) {
-	if strings.TrimSpace(raw) == "" {
-		return fallback, nil
+func (s *Server) UpdateChapters(ctx context.Context, req *catalogpb.UpdateChaptersRequest) (*catalogpb.UpdateChaptersResponse, error) {
+	if strings.TrimSpace(req.GetId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "manga id is required")
 	}
-	return strconv.Atoi(raw)
+	m, err := s.store.UpdateChapters(ctx, req.GetId(), int(req.GetTotalChapters()))
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, status.Error(codes.NotFound, "manga not found")
+		}
+		if errors.Is(err, ErrInvalidInput) {
+			return nil, status.Error(codes.InvalidArgument, "invalid chapter count")
+		}
+		return nil, status.Errorf(codes.Internal, "update chapters: %v", err)
+	}
+	return &catalogpb.UpdateChaptersResponse{Manga: toProtoManga(m)}, nil
 }
 
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+func toProtoManga(m models.Manga) *catalogpb.Manga {
+	genres := make([]string, len(m.Genres))
+	copy(genres, m.Genres)
+	return &catalogpb.Manga{
+		Id:            m.ID,
+		Title:         m.Title,
+		Author:        m.Author,
+		Genres:        genres,
+		Status:        m.Status,
+		TotalChapters: int32(m.TotalChapters),
+		Description:   m.Description,
+	}
 }

@@ -1,26 +1,34 @@
 [
-  {
-    "id": "manga-1",
-    "title": "One Piece",
-    "author": "Eiichiro Oda",
-    "status": "ongoing",
-    "total_chapters": 1130,
-    "genres": ["Action", "Adventure", "Fantasy"]
-  },
-  {
-    "id": "manga-2",
-    "title": "Berserk",
-    "author": "Kentaro Miura",
-    "status": "ongoing",
-    "total_chapters": 376,
-    "genres": ["Action", "Dark Fantasy", "Drama"]
-  },
-  {
-    "id": "manga-3",
-    "title": "Vagabond",
-    "author": "Takehiko Inoue",
-    "status": "hiatus",
-    "total_chapters": 327,
-    "genres": ["Action", "Adventure", "Historical"]
-  }
+  {"id":"one-piece","title":"One Piece","author":"Eiichiro Oda","genres":["Action","Adventure","Fantasy","Shounen"],"status":"ongoing","total_chapters":1120,"description":"Monkey D. Luffy sets sail across the Grand Line to find the legendary One Piece treasure."},
+  {"id":"attack-on-titan","title":"Attack on Titan","author":"Hajime Isayama","genres":["Action","Drama","Fantasy","Shounen"],"status":"completed","total_chapters":139,"description":"Humanity fights for survival behind giant walls against man-eating Titans."},
+  {"id":"jujutsu-kaisen","title":"Jujutsu Kaisen","author":"Gege Akutami","genres":["Action","Supernatural","Shounen"],"status":"completed","total_chapters":271,"description":"Yuji Itadori becomes the vessel of Sukuna and joins Tokyo Jujutsu High to battle curses."},
+  {"id":"demon-slayer","title":"Demon Slayer","author":"Koyoharu Gotouge","genres":["Action","Historical","Supernatural","Shounen"],"status":"completed","total_chapters":205,"description":"Tanjiro Kamado joins the Demon Slayer Corps to avenge his family and cure his sister Nezuko."},
+  {"id":"fullmetal-alchemist","title":"Fullmetal Alchemist","author":"Hiromu Arakawa","genres":["Action","Adventure","Drama","Shounen"],"status":"completed","total_chapters":108,"description":"Brothers Edward and Alphonse Elric search for the Philosopher's Stone to restore their bodies."},
+  {"id":"death-note","title":"Death Note","author":"Tsugumi Ohba","genres":["Mystery","Psychological","Thriller","Shounen"],"status":"completed","total_chapters":108,"description":"Light Yagami finds a notebook that kills anyone whose name is written inside, sparking a duel with L."},
+  {"id":"naruto","title":"Naruto","author":"Masashi Kishimoto","genres":["Action","Adventure","Fantasy","Shounen"],"status":"completed","total_chapters":700,"description":"Young ninja Naruto Uzumaki dreams of earning his village's respect and becoming Hokage."},
+  {"id":"bleach","title":"Bleach","author":"Tite Kubo","genres":["Action","Supernatural","Adventure","Shounen"],"status":"completed","total_chapters":686,"description":"Ichigo Kurosaki gains Soul Reaper powers to protect the living world from Hollows."},
+  {"id":"hunter-x-hunter","title":"Hunter x Hunter","author":"Yoshihiro Togashi","genres":["Action","Adventure","Fantasy","Shounen"],"status":"hiatus","total_chapters":400,"description":"Gon Freecss takes the perilous Hunter Exam to track down his missing father."},
+  {"id":"chainsaw-man","title":"Chainsaw Man","author":"Tatsuki Fujimoto","genres":["Action","Horror","Dark Fantasy","Shounen"],"status":"ongoing","total_chapters":180,"description":"Denji merges with his chainsaw devil Pochita and works as a devil hunter for Public Safety."},
+  {"id":"haikyuu","title":"Haikyuu!!","author":"Haruichi Furudate","genres":["Sports","Comedy","Drama","Shounen"],"status":"completed","total_chapters":402,"description":"Shoyo Hinata joins Karasuno High's volleyball team to compete at the national championship."},
+  {"id":"frieren","title":"Frieren: Beyond Journey's End","author":"Kanehito Yamada","genres":["Adventure","Drama","Fantasy","Shounen"],"status":"ongoing","total_chapters":136,"description":"Elven mage Frieren journeys across the continent after defeating the Demon King to understand humanity."},
+  {"id":"spy-x-family","title":"Spy x Family","author":"Tatsuya Endo","genres":["Action","Comedy","Slice of Life","Shounen"],"status":"ongoing","total_chapters":105,"description":"Spy Twilight builds a fake family for a covert mission, unaware his wife is an assassin and daughter a telepath."},
+  {"id":"berserk","title":"Berserk","author":"Kentaro Miura","genres":["Action","Dark Fantasy","Drama","Seinen"],"status":"ongoing","total_chapters":376,"description":"Wandering mercenary Guts battles demonic apostles with his colossal sword while seeking vengeance."},
+  {"id":"vagabond","title":"Vagabond","author":"Takehiko Inoue","genres":["Action","Adventure","Historical","Seinen"],"status":"hiatus","total_chapters":327,"description":"A fictionalized chronicle of swordsman Miyamoto Musashi's pursuit of mastery and enlightenment."},
+  {"id":"vinland-saga","title":"Vinland Saga","author":"Makoto Yukimura","genres":["Action","Adventure","Historical","Seinen"],"status":"ongoing","total_chapters":214,"description":"Thorfinn seeks vengeance in Viking-era Europe before pursuing a peaceful land called Vinland."},
+  {"id":"monster","title":"Monster","author":"Naoki Urasawa","genres":["Drama","Mystery","Psychological","Seinen"],"status":"completed","total_chapters":162,"description":"Neurosurgeon Kenzo Tenma hunts down a former patient who grew into a charismatic serial killer."},
+  {"id":"kingdom","title":"Kingdom","author":"Yasuhisa Hara","genres":["Action","Historical","Military","Seinen"],"status":"ongoing","total_chapters":810,"description":"War orphan Xin rises through the ranks during China's Warring States period to unify the land."},
+  {"id":"tokyo-ghoul","title":"Tokyo Ghoul","author":"Sui Ishida","genres":["Action","Horror","Dark Fantasy","Seinen"],"status":"completed","total_chapters":143,"description":"College student Ken Kaneki becomes a half-ghoul after a surgery and navigates two colliding worlds."},
+  {"id":"one-punch-man","title":"One-Punch Man","author":"ONE & Yusuke Murata","genres":["Action","Comedy","Sci-Fi","Seinen"],"status":"ongoing","total_chapters":206,"description":"Hero Saitama can defeat any monster with one punch and searches for a truly worthy opponent."},
+  {"id":"kaguya-sama","title":"Kaguya-sama: Love Is War","author":"Aka Akasaka","genres":["Comedy","Romance","Psychological","Seinen"],"status":"completed","total_chapters":281,"description":"Two proud student council elites scheme endlessly to make the other confess love first."},
+  {"id":"pluto","title":"Pluto","author":"Naoki Urasawa","genres":["Mystery","Psychological","Sci-Fi","Seinen"],"status":"completed","total_chapters":65,"description":"Robot detective Gesicht investigates murders targeting the world's most advanced robots and humans."},
+  {"id":"fruits-basket","title":"Fruits Basket","author":"Natsuki Takaya","genres":["Drama","Fantasy","Romance","Shoujo"],"status":"completed","total_chapters":136,"description":"Tohru Honda moves in with the Sohma family and uncovers their secret zodiac transformation curse."},
+  {"id":"yona-of-the-dawn","title":"Yona of the Dawn","author":"Mizuho Kusanagi","genres":["Action","Adventure","Fantasy","Romance","Shoujo"],"status":"ongoing","total_chapters":262,"description":"Exiled princess Yona travels with her bodyguard Hak to unite the legendary Dragon Warriors."},
+  {"id":"kimi-ni-todoke","title":"Kimi ni Todoke","author":"Karuho Shiina","genres":["Drama","Romance","Slice of Life","Shoujo"],"status":"completed","total_chapters":123,"description":"Shy Sawako Kuronuma slowly makes friends after popular classmate Kazehaya reaches out to her."},
+  {"id":"skip-beat","title":"Skip Beat!","author":"Yoshiki Nakamura","genres":["Comedy","Drama","Romance","Shoujo"],"status":"ongoing","total_chapters":324,"description":"Betrayed by a pop idol, Kyoko enters show business to surpass him and discovers a talent for acting."},
+  {"id":"cardcaptor-sakura","title":"Cardcaptor Sakura","author":"CLAMP","genres":["Adventure","Fantasy","Romance","Shoujo"],"status":"completed","total_chapters":50,"description":"Sakura Kinomoto must recover scattered magical Clow Cards before disaster strikes her town."},
+  {"id":"nana","title":"Nana","author":"Ai Yazawa","genres":["Drama","Music","Romance","Josei"],"status":"hiatus","total_chapters":84,"description":"Two young women named Nana with opposite personalities become roommates and pursue dreams in Tokyo."},
+  {"id":"chihayafuru","title":"Chihayafuru","author":"Yuki Suetsugu","genres":["Drama","Sports","Slice of Life","Josei"],"status":"completed","total_chapters":247,"description":"Chihaya Ayase founds a high school competitive karuta club in pursuit of the Queen title."},
+  {"id":"nodame-cantabile","title":"Nodame Cantabile","author":"Tomoko Ninomiya","genres":["Comedy","Music","Romance","Josei"],"status":"completed","total_chapters":136,"description":"Strict conservatory pianist Chiaki's life changes when he meets eccentric genius pianist Nodame."},
+  {"id":"wotakoi","title":"Wotakoi: Love Is Hard for Otaku","author":"Fujita","genres":["Comedy","Romance","Slice of Life","Josei"],"status":"completed","total_chapters":86,"description":"Four nerdy office coworkers navigate dating and hiding or sharing their otaku hobbies."},
+  {"id":"princess-jellyfish","title":"Princess Jellyfish","author":"Akiko Higashimura","genres":["Comedy","Drama","Slice of Life","Josei"],"status":"completed","total_chapters":85,"description":"Jellyfish-loving illustrator Tsukimi bands together with eccentric roommates to save their apartment."}
 ]

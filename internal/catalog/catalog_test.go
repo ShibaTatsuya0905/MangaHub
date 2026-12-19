@@ -1,48 +1,72 @@
-package catalog
+package catalog_test
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
+	"context"
 	"path/filepath"
 	"testing"
+
+	"mangahub/internal/catalog"
+	"mangahub/proto/catalogpb"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
-func TestCatalogStoreAndHandlers(t *testing.T) {
+func TestStoreSeedSearchAndUpdate(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "catalog.db")
 	seedPath := filepath.Join("..", "..", "data", "manga_seed.json")
-	store, err := LoadFromFile(seedPath)
+
+	store, err := catalog.NewStore(dbPath)
 	if err != nil {
-		t.Fatalf("LoadFromFile failed: %v", err)
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	n, err := store.SeedIfEmpty(ctx, seedPath)
+	if err != nil {
+		t.Fatalf("SeedIfEmpty: %v", err)
+	}
+	if n < 30 {
+		t.Fatalf("expected >= 30 seeded manga, got %d", n)
 	}
 
-	srv := NewServer(store).Handler()
-
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/catalog/manga?genre=Action", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", rec.Code)
+	n2, err := store.SeedIfEmpty(ctx, seedPath)
+	if err != nil || n2 != 0 {
+		t.Fatalf("expected 0 on second seed, got n=%d err=%v", n2, err)
 	}
 
-	var listResp struct {
-		Items []Manga `json:"items"`
-		Total int     `json:"total"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
-		t.Fatalf("unmarshal failed: %v", err)
-	}
-	if listResp.Total < 2 {
-		t.Fatalf("expected at least 2 action manga, got %d", listResp.Total)
+	items, err := store.SearchManga(ctx, "one piece", "", "")
+	if err != nil || len(items) == 0 || items[0].ID != "one-piece" {
+		t.Fatalf("SearchManga failed: items=%+v err=%v", items, err)
 	}
 
-	recItem := httptest.NewRecorder()
-	srv.ServeHTTP(recItem, httptest.NewRequest(http.MethodGet, "/catalog/manga/manga-1", nil))
-	if recItem.Code != http.StatusOK {
-		t.Fatalf("expected 200 for manga-1, got %d", recItem.Code)
+	none, err := store.SearchManga(ctx, "nonexistent-xyz-manga", "", "")
+	if err != nil || len(none) != 0 {
+		t.Fatalf("expected empty search result, got %+v err=%v", none, err)
 	}
 
-	recMissing := httptest.NewRecorder()
-	srv.ServeHTTP(recMissing, httptest.NewRequest(http.MethodGet, "/catalog/manga/unknown-id", nil))
-	if recMissing.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for unknown id, got %d", recMissing.Code)
+	srv := catalog.NewServer(store)
+
+	_, err = srv.GetManga(ctx, &catalogpb.GetMangaRequest{Id: "does-not-exist"})
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("expected NotFound, got %v", err)
+	}
+
+	before, err := srv.GetManga(ctx, &catalogpb.GetMangaRequest{Id: "one-piece"})
+	if err != nil {
+		t.Fatalf("GetManga: %v", err)
+	}
+	updated, err := srv.UpdateChapters(ctx, &catalogpb.UpdateChaptersRequest{Id: "one-piece", TotalChapters: 0})
+	if err != nil {
+		t.Fatalf("UpdateChapters: %v", err)
+	}
+	if updated.Manga.TotalChapters != before.Manga.TotalChapters+1 {
+		t.Fatalf("expected %d chapters, got %d", before.Manga.TotalChapters+1, updated.Manga.TotalChapters)
+	}
+
+	_, err = srv.UpdateChapters(ctx, &catalogpb.UpdateChaptersRequest{Id: "one-piece", TotalChapters: 1})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("expected InvalidArgument, got %v", err)
 	}
 }

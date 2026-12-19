@@ -1,26 +1,20 @@
 package auth
 
 import (
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
-)
 
-var (
-	ErrInvalidToken = errors.New("invalid or expired token")
-	ErrUnauthorized = errors.New("unauthorized")
+	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v5"
+	"golang.org/x/crypto/bcrypt"
 )
 
 type Claims struct {
 	UserID   string `json:"user_id"`
 	Username string `json:"username"`
-	Exp      int64  `json:"exp"`
+	jwt.RegisteredClaims
 }
 
 type Manager struct {
@@ -29,96 +23,91 @@ type Manager struct {
 }
 
 func NewManager(secret string, ttl time.Duration) *Manager {
-	if strings.TrimSpace(secret) == "" {
-		secret = "dev-mangahub-secret-change-me"
-	}
 	if ttl <= 0 {
 		ttl = 24 * time.Hour
 	}
-	return &Manager{
-		secret: []byte(secret),
-		ttl:    ttl,
-	}
+	return &Manager{secret: []byte(secret), ttl: ttl}
 }
 
 func HashPassword(password string) (string, error) {
-	salt := make([]byte, 16)
-	if _, err := rand.Read(salt); err != nil {
+	b, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(append(salt, []byte(password)...))
-	return hex.EncodeToString(salt) + ":" + hex.EncodeToString(sum[:]), nil
+	return string(b), nil
 }
 
-func VerifyPassword(password, stored string) bool {
-	parts := strings.SplitN(stored, ":", 2)
-	if len(parts) != 2 {
-		return false
-	}
-	salt, err := hex.DecodeString(parts[0])
-	if err != nil {
-		return false
-	}
-	expectedHash, err := hex.DecodeString(parts[1])
-	if err != nil {
-		return false
-	}
-	actualSum := sha256.Sum256(append(salt, []byte(password)...))
-	return hmac.Equal(actualSum[:], expectedHash)
+func VerifyPassword(hash, password string) error {
+	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password))
 }
 
 func (m *Manager) GenerateToken(userID, username string) (string, error) {
-	headerJSON := `{"alg":"HS256","typ":"JWT"}`
+	now := time.Now().UTC()
 	claims := Claims{
 		UserID:   userID,
 		Username: username,
-		Exp:      time.Now().Add(m.ttl).Unix(),
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   userID,
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(m.ttl)),
+		},
 	}
-	payloadJSON, err := json.Marshal(claims)
-	if err != nil {
-		return "", err
-	}
-
-	enc := base64.RawURLEncoding
-	unsigned := enc.EncodeToString([]byte(headerJSON)) + "." + enc.EncodeToString(payloadJSON)
-	sig := m.sign(unsigned)
-	return unsigned + "." + enc.EncodeToString(sig), nil
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	return tok.SignedString(m.secret)
 }
 
-func (m *Manager) ParseToken(token string) (Claims, error) {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return Claims{}, ErrInvalidToken
+func (m *Manager) VerifyToken(tokenStr string) (*Claims, error) {
+	tokenStr = strings.TrimSpace(tokenStr)
+	if tokenStr == "" {
+		return nil, errors.New("empty token")
 	}
 
-	enc := base64.RawURLEncoding
-	unsigned := parts[0] + "." + parts[1]
-	sig, err := enc.DecodeString(parts[2])
+	tok, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(t *jwt.Token) (any, error) {
+		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, errors.New("unexpected signing method")
+		}
+		return m.secret, nil
+	})
 	if err != nil {
-		return Claims{}, ErrInvalidToken
-	}
-	expectedSig := m.sign(unsigned)
-	if !hmac.Equal(sig, expectedSig) {
-		return Claims{}, ErrInvalidToken
+		return nil, err
 	}
 
-	payloadBytes, err := enc.DecodeString(parts[1])
-	if err != nil {
-		return Claims{}, ErrInvalidToken
-	}
-
-	var claims Claims
-	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
-		return Claims{}, ErrInvalidToken
-	}
-	if time.Now().Unix() > claims.Exp {
-		return Claims{}, ErrInvalidToken
+	claims, ok := tok.Claims.(*Claims)
+	if !ok || !tok.Valid || claims.UserID == "" {
+		return nil, errors.New("invalid token claims")
 	}
 	return claims, nil
 }
 
-func (m *Manager) sign(data string) []byte {
-	mac := hmac.New(sha256.New, m.secret)
-	mac.Write([]byte(data))
-	return mac.Sum(nil)
+func (m *Manager) RequireAuth() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		tokenStr := ExtractBearer(c.GetHeader("Authorization"))
+		claims, err := m.VerifyToken(tokenStr)
+		if err != nil {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthenticated: invalid or missing token"})
+			return
+		}
+		c.Set("user_id", claims.UserID)
+		c.Set("username", claims.Username)
+		c.Next()
+	}
+}
+
+func RequireAdmin(adminToken string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		provided := strings.TrimSpace(c.GetHeader("X-Admin-Token"))
+		if provided == "" || provided != adminToken {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "forbidden: invalid admin token"})
+			return
+		}
+		c.Next()
+	}
+}
+
+func ExtractBearer(header string) string {
+	parts := strings.SplitN(strings.TrimSpace(header), " ", 2)
+	if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+		return strings.TrimSpace(parts[1])
+	}
+	return ""
 }

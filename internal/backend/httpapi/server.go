@@ -1,272 +1,332 @@
 package httpapi
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
-	"sync"
+	"time"
 
+	"mangahub/internal/backend"
 	"mangahub/internal/backend/auth"
 	"mangahub/internal/backend/grpcclient"
-	"mangahub/internal/catalog"
+	"mangahub/internal/backend/tcp"
+	"mangahub/internal/backend/udp"
+	"mangahub/internal/backend/ws"
+	"mangahub/internal/models"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 )
 
-type contextKey string
-
-const userClaimsKey contextKey = "user_claims"
-
-type userRecord struct {
-	ID           string
-	Username     string
-	PasswordHash string
-}
-
 type Server struct {
-	authMgr       *auth.Manager
-	catalogClient *grpcclient.Client
-
-	mu          sync.RWMutex
-	usersByName map[string]userRecord
-	nextUserID  int
-	library     map[string]map[string]int // userID -> mangaID -> chapter
+	store      *backend.Store
+	jwtMgr     *auth.Manager
+	catalog    *grpcclient.CatalogClient
+	tcpHub     *tcp.Hub
+	udpSrv     *udp.Server
+	wsHub      *ws.Hub
+	adminToken string
+	upgrader   websocket.Upgrader
 }
 
-func NewServer(authMgr *auth.Manager, catalogClient *grpcclient.Client) *Server {
-	if authMgr == nil {
-		authMgr = auth.NewManager("", 0)
-	}
-	if catalogClient == nil {
-		catalogClient = grpcclient.NewClient("http://localhost:9090", 0)
-	}
+func NewServer(
+	store *backend.Store,
+	jwtMgr *auth.Manager,
+	catalog *grpcclient.CatalogClient,
+	tcpHub *tcp.Hub,
+	udpSrv *udp.Server,
+	wsHub *ws.Hub,
+	adminToken string,
+) *Server {
 	return &Server{
-		authMgr:       authMgr,
-		catalogClient: catalogClient,
-		usersByName:   make(map[string]userRecord),
-		nextUserID:    1,
-		library:       make(map[string]map[string]int),
+		store:      store,
+		jwtMgr:     jwtMgr,
+		catalog:    catalog,
+		tcpHub:     tcpHub,
+		udpSrv:     udpSrv,
+		wsHub:      wsHub,
+		adminToken: adminToken,
+		upgrader: websocket.Upgrader{
+			CheckOrigin: func(r *http.Request) bool { return true },
+		},
 	}
 }
 
-func (s *Server) Handler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/health", s.handleHealth)
-	mux.HandleFunc("/auth/register", s.handleRegister)
-	mux.HandleFunc("/auth/login", s.handleLogin)
-	mux.HandleFunc("/manga", s.handleListManga)
-	mux.HandleFunc("/manga/", s.handleGetManga)
-	mux.Handle("/library", s.requireAuth(http.HandlerFunc(s.handleLibrary)))
-	mux.Handle("/library/", s.requireAuth(http.HandlerFunc(s.handleUpdateProgress)))
-	return mux
+func (s *Server) Router() *gin.Engine {
+	r := gin.New()
+	r.Use(gin.Logger(), gin.Recovery())
+
+	r.GET("/api/health", s.health)
+	r.POST("/api/auth/register", s.register)
+	r.POST("/api/auth/login", s.login)
+	r.GET("/api/manga", s.searchManga)
+	r.GET("/api/manga/:id", s.getManga)
+
+	authed := r.Group("/api/library", s.jwtMgr.RequireAuth())
+	{
+		authed.GET("", s.listLibrary)
+		authed.POST("", s.addToLibrary)
+		authed.PUT("/:mangaId/progress", s.updateProgress)
+		authed.DELETE("/:mangaId", s.deleteLibraryEntry)
+	}
+
+	r.POST("/api/admin/manga/:id/release", auth.RequireAdmin(s.adminToken), s.adminRelease)
+	r.GET("/ws", s.serveWS)
+
+	return r
 }
 
-func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "service": "backend-http"})
-}
-
-func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+func (s *Server) register(c *gin.Context) {
+	var req models.AuthRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON body"})
 		return
 	}
-
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
+	username := strings.TrimSpace(req.Username)
+	if len(username) < 3 || len(req.Password) < 6 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "username >= 3 chars and password >= 6 chars required"})
 		return
 	}
-	req.Username = strings.TrimSpace(req.Username)
-	if req.Username == "" || len(req.Password) < 6 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "username required and password >= 6 chars"})
-		return
-	}
-
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to hash password"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "hash password failed"})
 		return
 	}
-
-	s.mu.Lock()
-	if _, exists := s.usersByName[req.Username]; exists {
-		s.mu.Unlock()
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "username already exists"})
-		return
-	}
-	userID := "usr-" + strconv.Itoa(s.nextUserID)
-	s.nextUserID++
-	s.usersByName[req.Username] = userRecord{
-		ID:           userID,
-		Username:     req.Username,
-		PasswordHash: hash,
-	}
-	s.mu.Unlock()
-
-	token, err := s.authMgr.GenerateToken(userID, req.Username)
+	user, err := s.store.CreateUser(c.Request.Context(), "usr_"+uuid.NewString()[:8], username, hash)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to generate token"})
-		return
-	}
-
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"user_id":  userID,
-		"username": req.Username,
-		"token":    token,
-	})
-}
-
-func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
-	}
-
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
-		return
-	}
-
-	s.mu.RLock()
-	user, ok := s.usersByName[strings.TrimSpace(req.Username)]
-	s.mu.RUnlock()
-	if !ok || !auth.VerifyPassword(req.Password, user.PasswordHash) {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
-		return
-	}
-
-	token, err := s.authMgr.GenerateToken(user.ID, user.Username)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to generate token"})
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"user_id":  user.ID,
-		"username": user.Username,
-		"token":    token,
-	})
-}
-
-func (s *Server) handleListManga(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
-	}
-
-	q := r.URL.Query()
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	offset, _ := strconv.Atoi(q.Get("offset"))
-
-	res, err := s.catalogClient.ListManga(r.Context(), q.Get("q"), q.Get("genre"), q.Get("status"), limit, offset)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "catalog unavailable"})
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) handleGetManga(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
-	}
-
-	id := strings.TrimPrefix(r.URL.Path, "/manga/")
-	m, err := s.catalogClient.GetManga(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, catalog.ErrNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		if errors.Is(err, backend.ErrUserExists) {
+			c.JSON(http.StatusConflict, gin.H{"error": "username already exists"})
 			return
 		}
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "catalog unavailable"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "create user failed"})
 		return
 	}
-	writeJSON(w, http.StatusOK, m)
+	tok, err := s.jwtMgr.GenerateToken(user.ID, user.Username)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "generate token failed"})
+		return
+	}
+	c.JSON(http.StatusCreated, models.AuthResponse{Token: tok, User: user})
 }
 
-func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+func (s *Server) login(c *gin.Context) {
+	var req models.AuthRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON body"})
 		return
 	}
-	claims, _ := r.Context().Value(userClaimsKey).(auth.Claims)
-
-	s.mu.RLock()
-	entries := make(map[string]int)
-	for k, v := range s.library[claims.UserID] {
-		entries[k] = v
+	user, hash, err := s.store.GetUserByUsername(c.Request.Context(), strings.TrimSpace(req.Username))
+	if err != nil || auth.VerifyPassword(hash, req.Password) != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid username or password"})
+		return
 	}
-	s.mu.RUnlock()
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"user_id": claims.UserID,
-		"items":   entries,
-	})
+	tok, err := s.jwtMgr.GenerateToken(user.ID, user.Username)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "generate token failed"})
+		return
+	}
+	c.JSON(http.StatusOK, models.AuthResponse{Token: tok, User: user})
 }
 
-func (s *Server) handleUpdateProgress(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPut && r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+func (s *Server) searchManga(c *gin.Context) {
+	items, err := s.catalog.SearchManga(c.Request.Context(), c.Query("q"), c.Query("genre"), c.Query("status"))
+	if err != nil {
+		code, msg := grpcclient.MapGRPCError(err)
+		c.JSON(code, gin.H{"error": msg})
 		return
 	}
-	claims, _ := r.Context().Value(userClaimsKey).(auth.Claims)
-	mangaID := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/library/"))
-	if mangaID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing manga id"})
-		return
-	}
-
-	var req struct {
-		Chapter int `json:"chapter"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Chapter < 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "chapter must be a non-negative integer"})
-		return
-	}
-
-	s.mu.Lock()
-	if s.library[claims.UserID] == nil {
-		s.library[claims.UserID] = make(map[string]int)
-	}
-	s.library[claims.UserID][mangaID] = req.Chapter
-	s.mu.Unlock()
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"user_id":  claims.UserID,
-		"manga_id": mangaID,
-		"chapter":  req.Chapter,
-	})
+	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
 }
 
-func (s *Server) requireAuth(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rawAuth := r.Header.Get("Authorization")
-		if !strings.HasPrefix(rawAuth, "Bearer ") {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "missing bearer token"})
+func (s *Server) getManga(c *gin.Context) {
+	m, err := s.catalog.GetManga(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		code, msg := grpcclient.MapGRPCError(err)
+		c.JSON(code, gin.H{"error": msg})
+		return
+	}
+	c.JSON(http.StatusOK, m)
+}
+
+func (s *Server) listLibrary(c *gin.Context) {
+	userID := c.GetString("user_id")
+	entries, err := s.store.ListLibrary(c.Request.Context(), userID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load library"})
+		return
+	}
+	for i := range entries {
+		if m, err := s.catalog.GetManga(c.Request.Context(), entries[i].MangaID); err == nil {
+			entries[i].Title = m.Title
+			entries[i].TotalChapters = m.TotalChapters
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"items": entries, "total": len(entries)})
+}
+
+func (s *Server) addToLibrary(c *gin.Context) {
+	var req models.AddLibraryRequest
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.MangaID) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "manga_id and status are required"})
+		return
+	}
+	if req.Status == "" {
+		req.Status = models.StatusPlanToRead
+	}
+	m, err := s.catalog.GetManga(c.Request.Context(), req.MangaID)
+	if err != nil {
+		code, msg := grpcclient.MapGRPCError(err)
+		c.JSON(code, gin.H{"error": msg})
+		return
+	}
+	if req.CurrentChapter < 0 || req.CurrentChapter > m.TotalChapters {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "current_chapter must be between 0 and total_chapters"})
+		return
+	}
+
+	userID := c.GetString("user_id")
+	entry, err := s.store.AddToLibrary(c.Request.Context(), userID, m.ID, req.Status, req.CurrentChapter)
+	if err != nil {
+		if errors.Is(err, backend.ErrLibraryExists) {
+			c.JSON(http.StatusConflict, gin.H{"error": "manga already in library"})
 			return
 		}
-		tokenStr := strings.TrimSpace(strings.TrimPrefix(rawAuth, "Bearer "))
-		claims, err := s.authMgr.ParseToken(tokenStr)
-		if err != nil {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+		if errors.Is(err, backend.ErrInvalidStatus) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		ctx := context.WithValue(r.Context(), userClaimsKey, claims)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to add library entry"})
+		return
+	}
+	entry.Title = m.Title
+	entry.TotalChapters = m.TotalChapters
+	c.JSON(http.StatusCreated, entry)
+}
+
+func (s *Server) updateProgress(c *gin.Context) {
+	mangaID := c.Param("mangaId")
+	var req models.UpdateProgressRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON body"})
+		return
+	}
+
+	m, err := s.catalog.GetManga(c.Request.Context(), mangaID)
+	if err != nil {
+		code, msg := grpcclient.MapGRPCError(err)
+		c.JSON(code, gin.H{"error": msg})
+		return
+	}
+	if req.CurrentChapter < 0 || req.CurrentChapter > m.TotalChapters {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "current_chapter out of valid range"})
+		return
+	}
+
+	userID := c.GetString("user_id")
+	entry, err := s.store.UpdateProgress(c.Request.Context(), userID, mangaID, req.CurrentChapter, req.Status)
+	if err != nil {
+		if errors.Is(err, backend.ErrLibraryNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "manga not in user library"})
+			return
+		}
+		if errors.Is(err, backend.ErrInvalidStatus) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update progress"})
+		return
+	}
+	entry.Title = m.Title
+	entry.TotalChapters = m.TotalChapters
+
+	notified := s.tcpHub.BroadcastProgress(userID, req.SessionID, models.TCPEvent{
+		Type:    "progress_updated",
+		UserID:  userID,
+		MangaID: entry.MangaID,
+		Chapter: entry.CurrentChapter,
+		Status:  entry.Status,
+		Version: entry.Version,
+	})
+
+	c.JSON(http.StatusOK, gin.H{"entry": entry, "notified_peers": notified})
+}
+
+func (s *Server) deleteLibraryEntry(c *gin.Context) {
+	if err := s.store.DeleteLibraryEntry(c.Request.Context(), c.GetString("user_id"), c.Param("mangaId")); err != nil {
+		if errors.Is(err, backend.ErrLibraryNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "manga not in user library"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "delete failed"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted": true})
+}
+
+func (s *Server) adminRelease(c *gin.Context) {
+	mangaID := c.Param("id")
+	var req models.ReleaseChapterRequest
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON body"})
+			return
+		}
+	}
+
+	m, err := s.catalog.UpdateChapters(c.Request.Context(), mangaID, req.TotalChapters)
+	if err != nil {
+		code, msg := grpcclient.MapGRPCError(err)
+		c.JSON(code, gin.H{"error": msg})
+		return
+	}
+
+	sent := s.udpSrv.BroadcastNewChapter(models.UDPEvent{
+		Type:    "new_chapter",
+		MangaID: m.ID,
+		Chapter: m.TotalChapters,
+		Message: m.Title + " chapter released",
+	})
+
+	c.JSON(http.StatusOK, gin.H{"manga": m, "udp_subscribers_hit": sent})
+}
+
+func (s *Server) health(c *gin.Context) {
+	dbStatus := "ok"
+	if err := s.store.Ping(c.Request.Context()); err != nil {
+		dbStatus = "error"
+	}
+	grpcStatus := "ok"
+	overall := "ok"
+	if err := s.catalog.Ping(c.Request.Context()); err != nil {
+		grpcStatus = "unavailable"
+		overall = "degraded"
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"status":            overall,
+		"database":          dbStatus,
+		"catalog_grpc":      grpcStatus,
+		"tcp_connections":   s.tcpHub.ConnectionCount(),
+		"udp_subscribers":   s.udpSrv.SubscriberCount(),
+		"websocket_clients": s.wsHub.ClientCount(),
+		"timestamp":         time.Now().UTC().Format(time.RFC3339),
 	})
 }
 
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+func (s *Server) serveWS(c *gin.Context) {
+	tok := auth.ExtractBearer(c.GetHeader("Authorization"))
+	if tok == "" {
+		tok = strings.TrimSpace(c.Query("token"))
+	}
+	claims, err := s.jwtMgr.VerifyToken(tok)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthenticated websocket connection"})
+		return
+	}
+
+	conn, err := s.upgrader.Upgrade(c.Writer, c.Request, nil)
+	if err != nil {
+		return
+	}
+	s.wsHub.ServeClient(conn, claims.Username, c.Query("room"))
 }
